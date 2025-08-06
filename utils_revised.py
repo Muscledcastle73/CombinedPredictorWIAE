@@ -68,6 +68,8 @@ def metrics(true, pred_mean, pred_median, pred_all, pred_step):
     accuracy_mean = np.zeros(true.shape[1])
     accuracy_median = np.zeros(true.shape[1])
     accuracy_mape = np.zeros(true.shape[1])
+
+    array_of_metrics = np.zeros((3, 3))
     #
     # print(true)
     # print(true.shape)
@@ -101,7 +103,6 @@ def metrics(true, pred_mean, pred_median, pred_all, pred_step):
         mae[i] = np.mean(np.abs(y_true[mask] - y_median[mask]))
         mae_values = np.abs(y_true[mask] - y_median[mask])
 
-        # ... existing arrays above ...
         nmse = np.zeros(true.shape[1])  # ← add
         nmae = np.zeros(true.shape[1])  # ← add
         crps_scores = np.zeros(true.shape[1])
@@ -112,12 +113,27 @@ def metrics(true, pred_mean, pred_median, pred_all, pred_step):
         nmse[i] = mse[i] / denom_mse  # NMSE
         nmae[i] = mae[i] / denom_mae  # NMAE
         # ───────────────────────────────────────────────────────────
-        print("NMSE and NMAE")
-        print(nmse)
-        print(nmae)
+        # print("NMSE and NMAE")
+        # print(nmse)
+        # print(nmae)
         crps_scores[i] = crps(y_true[mask], y_ens[mask, :])
-        print("CRPS")
-        print(crps_scores)
+        # print("CRPS")
+        # print(crps_scores)
+
+        if i == 0:
+            variable = "Real_Time_Price_LONGIL"
+        elif i == 1:
+            variable = "Day_Ahead_Price_LONGIL"
+        elif i == 2:
+            variable = "Load_LONGIL"
+        elif i == 3:
+            variable = "Real_Time_Price_NYISO"
+        elif i == 4:
+            variable = "Day_Ahead_Price_NYISO"
+        else:
+            variable = "Load_NYISO"
+
+        print(f"[{variable}] NMSE: {nmse[i]:.4f}   NMAE: {nmae[i]:.4f}   CRPS: {crps_scores[i]:.4f}")
 
         if i == 1:
             correct_count = 0
@@ -163,9 +179,9 @@ def metrics(true, pred_mean, pred_median, pred_all, pred_step):
             acc_w = correct_count / total_count * 100
             acc_n = correct_count_narrow / total_count * 100
 
-            print("Frequency "
-                  f"Interval I Accuracy: {acc_w:.2f}%   "
-                  f"Interval II Accuracy: {acc_n:.2f}%")
+            # print("Frequency "
+            #       f"Interval I Accuracy: {acc_w:.2f}%   "
+            #       f"Interval II Accuracy: {acc_n:.2f}%")
 
         else:
             accuracy_median[i] = np.mean(np.sign(y_true[mask]) == np.sign(y_median[mask]))
@@ -209,14 +225,13 @@ def metrics(true, pred_mean, pred_median, pred_all, pred_step):
                 acc_w = correct_count / total_count * 100
                 acc_n = correct_count_narrow / total_count * 100
 
-                print("ACE"
-                      f"Interval I Accuracy: {acc_w:.2f}%   "
-                      f"Interval II Accuracy: {acc_n:.2f}%")
+                # print("ACE"
+                #       f"Interval I Accuracy: {acc_w:.2f}%   "
+                #       f"Interval II Accuracy: {acc_n:.2f}%")
 
     percentiles = extract_percentiles(pred_all)
 
     return mse, mae, pred_mape, accuracy_mean, accuracy_median, accuracy_mape, percentiles
-
 
 def crps(y_true_all, y_pred_all, sample_weight=None):
     num_samples = y_pred_all.shape[1]
@@ -237,52 +252,52 @@ def crps(y_true_all, y_pred_all, sample_weight=None):
     total_crps.append(crps)
     return sum(total_crps) / len(total_crps)
 
-
-def add_linear_means(pred_residual_samples: np.ndarray,
-                     date: str,
-                     seq_len: int,
-                     csv_dir: str = "data/residuals"):
-    """
-    Aligns rows automatically; returns (min_len , 1000 , 2).
-    """
-    means = pd.read_csv(f"{csv_dir}/{date}_linear_preds.csv").values   # (M_full, 2)
-
-    # print("means")
-    # print(means.shape)
-    # print(means)
-    #
-    # print("pred_residual_samples")
-    # print(pred_residual_samples.shape)
-    # print(pred_residual_samples)
-
-    # print("after means")
-    # print(means)
-    # print(means.shape)
-    #
-    # print("after resid")
-    # print(pred_residual_samples)
-    # print(pred_residual_samples.shape)
-
-    M_pred   = pred_residual_samples.shape[0]
-    M_means  = means.shape[0]
-    min_len  = min(M_pred, M_means)
-
-    # print(seq_len)
-    offset = M_means - M_pred
-    means = means[offset:, :]
-
-    M_pred = pred_residual_samples.shape[0]
-    M_means = means.shape[0]
-    min_len = min(M_pred, M_means)
-
-    if M_pred != M_means:
-        print(f"[WARN] size mismatch: residuals={M_pred}, means={M_means} ⇒ "
-              f"cropping to {min_len}")
-        print("Change the hardcoded mean slice value in utils_revised line 217")
-        pred_residual_samples = pred_residual_samples[:min_len, :, :]
-        means                 = means[:min_len, :]
-
-    # print("Combined results")
-    # print(pred_residual_samples + means[:, None, :])
-
-    return pred_residual_samples + means[:, None, :]        # broadcast OK
+#
+# def add_linear_means(pred_residual_samples: np.ndarray,
+#                      date: str,
+#                      seq_len: int,
+#                      csv_dir: str = "data/residuals"):
+#     """
+#     Aligns rows automatically; returns (min_len , 1000 , 2).
+#     """
+#     means = pd.read_csv(f"{csv_dir}/{date}_linear_preds.csv").values   # (M_full, 2)
+#
+#     # print("means")
+#     # print(means.shape)
+#     # print(means)
+#     #
+#     # print("pred_residual_samples")
+#     # print(pred_residual_samples.shape)
+#     # print(pred_residual_samples)
+#
+#     # print("after means")
+#     # print(means)
+#     # print(means.shape)
+#     #
+#     # print("after resid")
+#     # print(pred_residual_samples)
+#     # print(pred_residual_samples.shape)
+#
+#     M_pred   = pred_residual_samples.shape[0]
+#     M_means  = means.shape[0]
+#     min_len  = min(M_pred, M_means)
+#
+#     # print(seq_len)
+#     offset = M_means - M_pred
+#     means = means[offset:, :]
+#
+#     M_pred = pred_residual_samples.shape[0]
+#     M_means = means.shape[0]
+#     min_len = min(M_pred, M_means)
+#
+#     if M_pred != M_means:
+#         print(f"[WARN] size mismatch: residuals={M_pred}, means={M_means} ⇒ "
+#               f"cropping to {min_len}")
+#         print("Change the hardcoded mean slice value in utils_revised line 217")
+#         pred_residual_samples = pred_residual_samples[:min_len, :, :]
+#         means                 = means[:min_len, :]
+#
+#     # print("Combined results")
+#     # print(pred_residual_samples + means[:, None, :])
+#
+#     return pred_residual_samples + means[:, None, :]        # broadcast OK

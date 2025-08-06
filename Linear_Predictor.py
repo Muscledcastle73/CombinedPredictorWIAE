@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 from math import erf, sqrt
 
+# this function doesn't filter out points > 3 std from the mean
 # def linear_distribution_terms(training_data, seq_len, pred_step):
 #     """
 #     Parameters
@@ -85,12 +86,13 @@ def linear_distribution_terms(training_data: torch.Tensor,
                               seq_len: int,
                               pred_step: int,
                               z_thresh: float = 3.0,
-                              eps: float = 1e-6):
+                              eps: float = 1e-6,
+                              ):
     """
     Parameters
     ----------
     training_data : Tensor  (D , N)
-        D signals (here D=1 for NYISO prices or D=2 for ACE & Freq)
+        D variables (ex D=2 for ACE & Freq)
     seq_len       : int     history window length  n
     pred_step     : int     forecast horizon       T
     z_thresh      : float   |z| above which a point is discarded
@@ -104,12 +106,13 @@ def linear_distribution_terms(training_data: torch.Tensor,
     D, N = training_data.shape
     M    = N - seq_len - pred_step + 1         # max. number of windows
 
+    # print("training_date shape = " + str(training_data.shape))
+
     # ------------------------------------------------------------------
     # 1.  Pre-compute mean & std on the ENTIRE training day  (robust     )
     # ------------------------------------------------------------------
     mean_all = training_data.mean(dim=1, keepdim=True)          # (D,1)
     std_all  = training_data.std (dim=1, keepdim=True).clamp_min(1e-9)
-
     # ------------------------------------------------------------------
     # 2.  Build X / Y but skip windows that contain a ≥3 σ spike
     # ------------------------------------------------------------------
@@ -125,7 +128,8 @@ def linear_distribution_terms(training_data: torch.Tensor,
         # ---- spike check ------------------------------------------------
         z_hist   = (window - mean_all)  / std_all
         z_target = (target - mean_all.squeeze(1)) / std_all.squeeze(1)
-
+        # print("z_hist")
+        # print(z_hist)
         if (z_hist.abs()   > z_thresh).any() or \
            (z_target.abs() > z_thresh).any():
             continue                           # skip this sample  🔥
@@ -162,36 +166,38 @@ def linear_distribution_terms(training_data: torch.Tensor,
     K          = Σ_yx.mm(torch.linalg.inv(Σ_x))           # (D , D·n)
     Sigma_cond = Σ_y - K.mm(Σ_xy)                         # (D , D)
 
-    return mu_x, mu_y, K, Sigma_cond
+    mean_train = training_data.mean(dim=1)  # (D,)
+    std_train = training_data.std(dim=1).clamp_min(1e-9)
 
+    return mu_x, mu_y, K, Sigma_cond, mean_train, std_train
 
-def gather_samples(training_data, seq_len, pred_step):
-    """
-    Build design matrix X and target matrix Y from one day of ACE/Freq data.
-
-    Returns
-    -------
-    X : (M, D * seq_len)   flattened history windows
-    Y : (M, D)             ACE & Freq at t+T
-    """
-    D, N = training_data.shape          # D=2 signals, N = number of time steps (21600 for 1 day)
-
-    M = N - seq_len - pred_step + 1     # number of sliding windows
-
-    X_list = []
-    Y_list = []
-
-    for idx in range(M):
-        hist   = training_data[:, idx : idx + seq_len]          # (D, n). If idx = 0, then you'd want to take values 0-119
-        target = training_data[:, idx + seq_len + pred_step - 1]# (D,). If idx = 0, then you'd want to take index 134
-
-        X_list.append(hist.reshape(-1))   # flatten to (D·n,)
-        Y_list.append(target)
-
-    X = torch.stack(X_list)              # (M, D·n)
-    Y = torch.stack(Y_list)              # (M, D)
-
-    return X, Y
+# def gather_samples(training_data, seq_len, pred_step):
+#     """
+#     Build design matrix X and target matrix Y from one day of ACE/Freq data.
+#
+#     Returns
+#     -------
+#     X : (M, D * seq_len)   flattened history windows
+#     Y : (M, D)             ACE & Freq at t+T
+#     """
+#     D, N = training_data.shape          # D=2 signals, N = number of time steps (21600 for 1 day)
+#
+#     M = N - seq_len - pred_step + 1     # number of sliding windows
+#
+#     X_list = []
+#     Y_list = []
+#
+#     for idx in range(M):
+#         hist   = training_data[:, idx : idx + seq_len]          # (D, n). If idx = 0, then you'd want to take values 0-119
+#         target = training_data[:, idx + seq_len + pred_step - 1]# (D,). If idx = 0, then you'd want to take index 134
+#
+#         X_list.append(hist.reshape(-1))   # flatten to (D·n,)
+#         Y_list.append(target)
+#
+#     X = torch.stack(X_list)              # (M, D·n)
+#     Y = torch.stack(Y_list)              # (M, D)
+#
+#     return X, Y
 
 
 # def generate_linear_forecast(
@@ -265,9 +271,6 @@ def gather_samples(training_data, seq_len, pred_step):
 #
 #     return linear_predictions
 
-import torch
-import numpy as np
-
 def generate_linear_forecast(test_data      : torch.Tensor,
                              seq_len        : int,
                              pred_step      : int,
@@ -275,7 +278,9 @@ def generate_linear_forecast(test_data      : torch.Tensor,
                              mu_y           : torch.Tensor,
                              K              : torch.Tensor,
                              Sigma_cond     : torch.Tensor,
-                             z_thresh       : float = 3.0):
+                             mean_train     : torch.Tensor,
+                             std_train      : torch.Tensor,
+                             z_thresh       : float = 3.0,):
     """
     Forecast with a Gaussian linear predictor while masking test-time spikes.
 
@@ -289,8 +294,8 @@ def generate_linear_forecast(test_data      : torch.Tensor,
     D, N        = test_data.shape               # (channels , time)
     clean       = test_data.clone()             # will be modified in-place
 
-    mean_d      = test_data.mean(dim=1, keepdim=True)          # (D,1)
-    std_d       = test_data.std (dim=1, keepdim=True).clamp_min(1e-9)
+    mean_d = mean_train.view(D, 1)
+    std_d = std_train.view(D, 1)
 
     z_scores    = (test_data - mean_d) / std_d                 # (D,N)
     spike_mask  = z_scores.abs() > z_thresh                    # boolean
@@ -330,19 +335,47 @@ def generate_linear_forecast(test_data      : torch.Tensor,
     return preds
 
 
-def naive_prediction(test_data, seq_len, pred_step):
-    naive = test_data[:, seq_len-1:-pred_step]
-    # print("naive")
-    # print(naive)
-    # print(naive.shape)
-    naive_preds = naive.t().contiguous()
+# def naive_prediction(test_data, seq_len, pred_step):
+#     naive = test_data[:, seq_len-1:-pred_step]
+#     # print("naive")
+#     # print(naive)
+#     # print(naive.shape)
+#     naive_preds = naive.t().contiguous()
+#
+#     # print("naive_preds")
+#     # print(naive_preds)
+#     # print(naive_preds.shape)
+#
+#     point_metrics(test_data, naive_preds, seq_len, pred_step, "Naive")
+#     # return naive_preds
 
-    # print("naive_preds")
-    # print(naive_preds)
-    # print(naive_preds.shape)
+def naive_prediction(test_data: torch.Tensor,
+                     seq_len: int,
+                     pred_step: int,
+                     z_thresh: float = 3.0):
+    """
+    Proper naive (persistence) prediction: predict the value at t+T as the value at t.
+    Includes optional spike suppression.
+    """
 
-    point_metrics(test_data, naive_preds, seq_len, pred_step, "Naive")
-    # return naive_preds
+    # test_data shape: (D, N)
+    D, N = test_data.shape
+
+    # Build predictions: predict value at time t+pred_step using value at time t
+    preds = test_data[:, :-(pred_step - 1)].clone()  # shape: (D, M)
+
+    # Mean and std for spike suppression
+    mean_d = test_data.mean(dim=1, keepdim=True)           # shape: (D, 1)
+    std_d = test_data.std(dim=1, keepdim=True).clamp_min(1e-9)
+
+    # Spike suppression
+    z_scores = (preds - mean_d) / std_d
+    mask_spike = z_scores.abs() > z_thresh
+    preds[mask_spike] = mean_d.expand_as(preds)[mask_spike]
+
+    # Transpose to shape (M, D) for consistency
+    naive_preds = preds.t().contiguous()
+    return naive_preds
 
 # def naive_prediction(test_data: torch.Tensor,
 #                      seq_len   : int,
@@ -355,10 +388,12 @@ def naive_prediction(test_data, seq_len, pred_step):
 #     deviations away from that channel’s test-day mean, replace it by
 #     the mean itself.
 #     """
+#
+#     print("test data shape = " + str(test_data.shape))
 #     # ------------------------------------------------------------
 #     # 1) build the usual (D , M) matrix of persisted values
 #     # ------------------------------------------------------------
-#     naive      = test_data[:, seq_len-1:-pred_step]            # (D , M)
+#     naive      = test_data[:, pred_step-1:]            # (D , M)
 #     D, M       = naive.shape
 #     preds      = naive.clone()                                 # will be edited
 #
@@ -380,10 +415,10 @@ def naive_prediction(test_data, seq_len, pred_step):
 #     # ------------------------------------------------------------
 #     naive_preds = preds.t().contiguous()                       # (M , D)
 #
-#     point_metrics(test_data, naive_preds,
-#                   seq_len, pred_step,
-#                   pred_type="Naive-clipped")
-#     # return naive_preds
+#     # point_metrics(test_data, naive_preds,
+#     #               seq_len, pred_step,
+#     #               pred_type="Naive-clipped")
+#     return naive_preds
 
 
 # def naive_prediction(
@@ -411,217 +446,279 @@ def naive_prediction(test_data, seq_len, pred_step):
 #     # return naive_preds
 
 
-def norm_cdf(z_score):
-    return 0.5 * (1.0 + erf(z_score / sqrt(2.0)))
+# def norm_cdf(z_score):
+#     return 0.5 * (1.0 + erf(z_score / sqrt(2.0)))
+#
+#
 
+_VAR_NAMES = ["Real-Time Price", "Day-Ahead Price", "Load"]
 
-def linear_metrics(true, predictions, seq_len, pred_step, pred_type, variance_vector):
-    # ---------- convert to numpy -------------------------------
-    true        = true.detach().cpu().numpy() if torch.is_tensor(true) else np.asarray(true)
-    predictions = predictions.detach().cpu().numpy() if torch.is_tensor(predictions) else np.asarray(predictions)
+def linear_metrics(true: np.ndarray | torch.Tensor,
+                   predictions: np.ndarray | torch.Tensor,
+                   seq_len: int,
+                   pred_step: int,
+                   pred_type: str,
+                   variance_vector: np.ndarray):
+    """
+    Compute σ-clipped MSE / MAE for an arbitrary number of channels
+    (here 3: real-time price, day-ahead price, load).
 
-    # print(true)
-    # print(true.shape)
+    Outliers > 3 σ from each channel mean are excluded **both** from
+    the error calculation and from the per-sample statistics.
+    """
 
-    # ---------- align shapes -----------------------------------
-    offset = seq_len + pred_step - 1
-    M = predictions.shape[0]  # same number of rows as preds
-    true = true[:, offset: offset + M].T  # shape (M, 2)  ✅
+    # ------------- tensor → numpy ---------------------------------
+    true        = true.detach().cpu().numpy() if hasattr(true, "detach") else np.asarray(true)
+    predictions = predictions.detach().cpu().numpy() if hasattr(predictions, "detach") else np.asarray(predictions)
 
+    # ------------- align shapes  (drop first n+T−1 rows) ----------
+    offset   = seq_len + pred_step - 1
+    M        = predictions.shape[0]
+    true_cut = true[:, offset : offset + M].T          # (M , D)
 
-    mse = np.zeros(true.shape[1])
-    mae = np.zeros(true.shape[1])
+    D  = true_cut.shape[1]
+    mse = np.empty(D)
+    mae = np.empty(D)
 
-    # print("true shape:", true.shape)
-    # print("pred shape:", predictions.shape)
-
-    for i in range(true.shape[1]):           # i = 0 (ACE) , 1 (Freq)
-        y_true = true[:, i]
+    for i in range(D):
+        y_true = true_cut[:, i]
         y_pred = predictions[:, i]
 
-        # σ-clip mask
-        std  = np.std(y_true)
-        mean = np.mean(y_true)
-        mask = np.abs(y_true - mean) <= 3 * std
+        # 3-σ mask --------------------------------------------------
+        mean  = y_true.mean()
+        std   = y_true.std()
+        mask  = np.abs(y_true - mean) <= 3.0 * std
+        if not mask.any():                        # all points filtered
+            mse[i] = mae[i] = np.nan
+            continue
 
-
-        # MSE & MAE on masked rows
+        # errors ----------------------------------------------------
         mse[i] = np.mean((y_true[mask] - y_pred[mask]) ** 2)
         mae[i] = np.mean(np.abs(y_true[mask] - y_pred[mask]))
 
-        print("\n----------- {} Stats -----------".format("ACE" if i == 0 else "Frequency"))
-        print("MSE:", mse[i])
-        print("MAE:", mae[i])
+        denom_mse = np.mean(y_true[mask] ** 2)
+        denom_mae = np.mean(np.abs(y_true[mask]))
+        nmse = mse[i] / denom_mse if denom_mse > 0 else np.nan
+        nmae = mae[i] / denom_mae if denom_mae > 0 else np.nan
 
-        # --------------------------------------------------------
-        # Interval-bucket accuracy
-        # --------------------------------------------------------
-        correct_wide  = 0      # “Interval I” in your printout
-        correct_narrow= 0      # “Interval II”
-        total_count   = 0
-
-        sigma = sqrt(variance_vector[i])
-
-        for j in range(len(y_true)):
-            if not mask[j]:        # skip outliers
-                continue
-
-            t_val = y_true[j]
-            mu = y_pred[j]
-
-            # ---- choose bucket with highest probability --------------
-            if i == 1:  # Frequency
-                # wide
-                p_low = norm_cdf((59.95 - mu) / sigma)
-                p_mid = norm_cdf((60.05 - mu) / sigma) - p_low
-                p_high = 1.0 - norm_cdf((60.05 - mu) / sigma)
-                bucket = np.argmax([p_low, p_mid, p_high])
-
-                # narrow
-                p_low_n = norm_cdf((59.964 - mu) / sigma)
-                p_mid_n = norm_cdf((60.036 - mu) / sigma) - p_low_n
-                p_high_n = 1.0 - norm_cdf((60.036 - mu) / sigma)
-                bucket_n = np.argmax([p_low_n, p_mid_n, p_high_n])
-
-                if bucket == 0 and t_val < 59.95:
-                    correct_wide += 1
-                elif bucket == 1 and 59.95 <= t_val <= 60.05:
-                    correct_wide += 1
-                elif bucket == 2 and t_val > 60.05:
-                    correct_wide += 1
-
-                if bucket_n == 0 and t_val < 59.964:
-                    correct_narrow += 1
-                elif bucket_n == 1 and 59.964 <= t_val <= 60.036:
-                    correct_narrow += 1
-                elif bucket_n == 2 and t_val > 60.036:
-                    correct_narrow += 1
-
-            else:  # ACE
-                p_neg = norm_cdf((-0.0 - mu) / sigma)
-                p_pos = 1.0 - p_neg
-                bucket = np.argmax([p_neg, p_pos])
-
-                p_low_n = norm_cdf((-200.0 - mu) / sigma)
-                p_mid_n = norm_cdf((200.0 - mu) / sigma) - p_low_n
-                p_high_n = 1.0 - norm_cdf((200.0 - mu) / sigma)
-                bucket_n = np.argmax([p_low_n, p_mid_n, p_high_n])
-
-                if bucket == 0 and t_val <= 0:
-                    correct_wide += 1
-                elif bucket == 1 and t_val > 0:
-                    correct_wide += 1
-
-                if bucket_n == 0 and t_val <= -200:
-                    correct_narrow += 1
-                elif bucket_n == 1 and -200 < t_val <= 200:
-                    correct_narrow += 1
-                elif bucket_n == 2 and t_val > 200:
-                    correct_narrow += 1
-
-            total_count += 1
-
-        if total_count > 0:
-            acc_w = 100 * correct_wide   / total_count
-            acc_n = 100 * correct_narrow / total_count
-        else:
-            acc_w = acc_n = np.nan
-
-        label = "ACE" if i == 0 else "Frequency"
-        print(f"{label} prediction type: {pred_type} "
-              f"Interval I Accuracy: {acc_w:.2f}%   "
-              f"Interval II Accuracy: {acc_n:.2f}%")
-        print("this is the most likely bucket")
-    return mse, mae
-
-
-def point_metrics(true, predictions, seq_len, pred_step, pred_type):
-    # ---------- convert to numpy -------------------------------
-    true        = true.detach().cpu().numpy() if torch.is_tensor(true) else np.asarray(true)
-    predictions = predictions.detach().cpu().numpy() if torch.is_tensor(predictions) else np.asarray(predictions)
-
-    # print(true)
-    # print(true.shape)
-
-    # ---------- align shapes -----------------------------------
-    offset = seq_len + pred_step - 1
-    M = predictions.shape[0]  # same number of rows as preds
-    true = true[:, offset: offset + M].T  # shape (M, 2)  ✅
-
-
-    mse = np.zeros(true.shape[1])
-    mae = np.zeros(true.shape[1])
-
-    # print("true shape:", true.shape)
-    # print("pred shape:", predictions.shape)
-
-    for i in range(true.shape[1]):           # i = 0 (ACE) , 1 (Freq)
-        y_true = true[:, i]
-        y_pred = predictions[:, i]
-
-        # σ-clip mask
-        std  = np.std(y_true)
-        mean = np.mean(y_true)
-        mask = np.abs(y_true - mean) <= 3 * std
-
-
-        # MSE & MAE on masked rows
-        mse[i] = np.mean((y_true[mask] - y_pred[mask]) ** 2)
-        mae[i] = np.mean(np.abs(y_true[mask] - y_pred[mask]))
-
-        print("\n----------- {} Stats -----------".format("ACE" if i == 0 else "Frequency"))
-        print("MSE:", mse[i])
-        print("MAE:", mae[i])
-
-        # --------------------------------------------------------
-        # Interval-bucket accuracy
-        # --------------------------------------------------------
-        correct_wide  = 0      # “Interval I” in your printout
-        correct_narrow= 0      # “Interval II”
-        total_count   = 0
-
-        for j in range(len(y_true)):
-            if not mask[j]:        # skip outliers
-                continue
-
-            t_val = y_true[j]
-            p_val = y_pred[j]
-
-            if i == 1:  # ---------------- frequency buckets -----------------
-                # wide buckets
-                if (t_val <= 59.95 and p_val <= 59.95) \
-                   or (59.95 < t_val <= 60.05 and 59.95 < p_val <= 60.05) \
-                   or (t_val > 60.05 and p_val > 60.05):
-                    correct_wide += 1
-
-                # narrow buckets
-                if (t_val <= 59.964 and p_val <= 59.964) \
-                   or (59.964 < t_val <= 60.036 and 59.964 < p_val <= 60.036) \
-                   or (t_val > 60.036 and p_val > 60.036):
-                    correct_narrow += 1
-
-            elif i == 0:  # --------------- ACE buckets -----------------------
-                # wide buckets
-                if (t_val <= 0 and p_val <= 0) or (t_val > 0 and p_val > 0):
-                    correct_wide += 1
-
-                # narrow buckets
-                if (t_val <= -200 and p_val <= -200) \
-                   or (-200 < t_val <= 200 and -200 < p_val <= 200) \
-                   or (t_val > 200 and p_val > 200):
-                    correct_narrow += 1
-
-            total_count += 1
-
-        if total_count > 0:
-            acc_w = 100 * correct_wide   / total_count
-            acc_n = 100 * correct_narrow / total_count
-        else:
-            acc_w = acc_n = np.nan
-
-        label = "ACE" if i == 0 else "Frequency"
-        print(f"{label} prediction type: {pred_type} "
-              f"Interval I Accuracy: {acc_w:.2f}%   "
-              f"Interval II Accuracy: {acc_n:.2f}%")
+        # pretty print ---------------------------------------------
+        var_name = _VAR_NAMES[i] if i < len(_VAR_NAMES) else f"Var {i}"
+        print(f"\n----------- {var_name} ({pred_type}) -----------")
+        print(f"MSE: {mse[i]:.4f}")
+        print(f"NMSE: {nmse:.4f}")
+        print(f"MAE: {mae[i]:.4f}")
+        print(f"NMAE: {nmae:.4f}")
 
     return mse, mae
+
+
+# # def linear_metrics(true, predictions, seq_len, pred_step, pred_type, variance_vector):
+# #     # ---------- convert to numpy -------------------------------
+# #     true        = true.detach().cpu().numpy() if torch.is_tensor(true) else np.asarray(true)
+# #     predictions = predictions.detach().cpu().numpy() if torch.is_tensor(predictions) else np.asarray(predictions)
+# #
+# #     # print(true)
+# #     # print(true.shape)
+# #
+# #     # ---------- align shapes -----------------------------------
+# #     offset = seq_len + pred_step - 1
+# #     M = predictions.shape[0]  # same number of rows as preds
+# #     true = true[:, offset: offset + M].T  # shape (M, 2)  ✅
+# #
+# #
+# #     mse = np.zeros(true.shape[1])
+# #     mae = np.zeros(true.shape[1])
+# #
+# #     # print("true shape:", true.shape)
+# #     # print("pred shape:", predictions.shape)
+# #
+# #     for i in range(true.shape[1]):           # i = 0 (ACE) , 1 (Freq)
+# #         y_true = true[:, i]
+# #         y_pred = predictions[:, i]
+# #
+# #         # σ-clip mask
+# #         std  = np.std(y_true)
+# #         mean = np.mean(y_true)
+# #         mask = np.abs(y_true - mean) <= 3 * std
+# #
+# #
+# #         # MSE & MAE on masked rows
+# #         mse[i] = np.mean((y_true[mask] - y_pred[mask]) ** 2)
+# #         mae[i] = np.mean(np.abs(y_true[mask] - y_pred[mask]))
+# #
+# #         print("\n----------- {} Stats -----------".format("Real Time Price" if i == 0 else "Frequency"))
+# #         print("MSE:", mse[i])
+# #         print("MAE:", mae[i])
+# #
+# #         # --------------------------------------------------------
+# #         # Interval-bucket accuracy
+# #         # --------------------------------------------------------
+# #         correct_wide  = 0      # “Interval I” in your printout
+# #         correct_narrow= 0      # “Interval II”
+# #         total_count   = 0
+# #
+# #         sigma = sqrt(variance_vector[i])
+# #
+# #         for j in range(len(y_true)):
+# #             if not mask[j]:        # skip outliers
+# #                 continue
+# #
+# #             t_val = y_true[j]
+# #             mu = y_pred[j]
+# #
+# #         #     # ---- choose bucket with highest probability --------------
+# #         #     if i == 1:  # Frequency
+# #         #         # wide
+# #         #         p_low = norm_cdf((59.95 - mu) / sigma)
+# #         #         p_mid = norm_cdf((60.05 - mu) / sigma) - p_low
+# #         #         p_high = 1.0 - norm_cdf((60.05 - mu) / sigma)
+# #         #         bucket = np.argmax([p_low, p_mid, p_high])
+# #         #
+# #         #         # narrow
+# #         #         p_low_n = norm_cdf((59.964 - mu) / sigma)
+# #         #         p_mid_n = norm_cdf((60.036 - mu) / sigma) - p_low_n
+# #         #         p_high_n = 1.0 - norm_cdf((60.036 - mu) / sigma)
+# #         #         bucket_n = np.argmax([p_low_n, p_mid_n, p_high_n])
+# #         #
+# #         #         if bucket == 0 and t_val < 59.95:
+# #         #             correct_wide += 1
+# #         #         elif bucket == 1 and 59.95 <= t_val <= 60.05:
+# #         #             correct_wide += 1
+# #         #         elif bucket == 2 and t_val > 60.05:
+# #         #             correct_wide += 1
+# #         #
+# #         #         if bucket_n == 0 and t_val < 59.964:
+# #         #             correct_narrow += 1
+# #         #         elif bucket_n == 1 and 59.964 <= t_val <= 60.036:
+# #         #             correct_narrow += 1
+# #         #         elif bucket_n == 2 and t_val > 60.036:
+# #         #             correct_narrow += 1
+# #         #
+# #         #     else:  # ACE
+# #         #         p_neg = norm_cdf((-0.0 - mu) / sigma)
+# #         #         p_pos = 1.0 - p_neg
+# #         #         bucket = np.argmax([p_neg, p_pos])
+# #         #
+# #         #         p_low_n = norm_cdf((-200.0 - mu) / sigma)
+# #         #         p_mid_n = norm_cdf((200.0 - mu) / sigma) - p_low_n
+# #         #         p_high_n = 1.0 - norm_cdf((200.0 - mu) / sigma)
+# #         #         bucket_n = np.argmax([p_low_n, p_mid_n, p_high_n])
+# #         #
+# #         #         if bucket == 0 and t_val <= 0:
+# #         #             correct_wide += 1
+# #         #         elif bucket == 1 and t_val > 0:
+# #         #             correct_wide += 1
+# #         #
+# #         #         if bucket_n == 0 and t_val <= -200:
+# #         #             correct_narrow += 1
+# #         #         elif bucket_n == 1 and -200 < t_val <= 200:
+# #         #             correct_narrow += 1
+# #         #         elif bucket_n == 2 and t_val > 200:
+# #         #             correct_narrow += 1
+# #         #
+# #         #     total_count += 1
+# #         #
+# #         # if total_count > 0:
+# #         #     acc_w = 100 * correct_wide   / total_count
+# #         #     acc_n = 100 * correct_narrow / total_count
+# #         # else:
+# #         #     acc_w = acc_n = np.nan
+# #         #
+# #         # label = "ACE" if i == 0 else "Frequency"
+# #         # print(f"{label} prediction type: {pred_type} "
+# #         #       f"Interval I Accuracy: {acc_w:.2f}%   "
+# #         #       f"Interval II Accuracy: {acc_n:.2f}%")
+# #         # print("this is the most likely bucket")
+# #     return mse, mae
+
+
+# def point_metrics(true, predictions, seq_len, pred_step, pred_type):
+#     # ---------- convert to numpy -------------------------------
+#     true        = true.detach().cpu().numpy() if torch.is_tensor(true) else np.asarray(true)
+#     predictions = predictions.detach().cpu().numpy() if torch.is_tensor(predictions) else np.asarray(predictions)
+#
+#     # print(true)
+#     # print(true.shape)
+#
+#     # ---------- align shapes -----------------------------------
+#     offset = seq_len + pred_step - 1
+#     M = predictions.shape[0]  # same number of rows as preds
+#     true = true[:, offset: offset + M].T  # shape (M, 2)  ✅
+#
+#
+#     mse = np.zeros(true.shape[1])
+#     mae = np.zeros(true.shape[1])
+#
+#     # print("true shape:", true.shape)
+#     # print("pred shape:", predictions.shape)
+#
+#     for i in range(true.shape[1]):           # i = 0 (ACE) , 1 (Freq)
+#         y_true = true[:, i]
+#         y_pred = predictions[:, i]
+#
+#         # σ-clip mask
+#         std  = np.std(y_true)
+#         mean = np.mean(y_true)
+#         mask = np.abs(y_true - mean) <= 3 * std
+#
+#
+#         # MSE & MAE on masked rows
+#         mse[i] = np.mean((y_true[mask] - y_pred[mask]) ** 2)
+#         mae[i] = np.mean(np.abs(y_true[mask] - y_pred[mask]))
+#
+#         print("\n----------- {} Stats -----------".format("ACE" if i == 0 else "Frequency"))
+#         print("MSE:", mse[i])
+#         print("MAE:", mae[i])
+#
+#         # --------------------------------------------------------
+#         # Interval-bucket accuracy
+#         # --------------------------------------------------------
+#         correct_wide  = 0      # “Interval I” in your printout
+#         correct_narrow= 0      # “Interval II”
+#         total_count   = 0
+#
+#         for j in range(len(y_true)):
+#             if not mask[j]:        # skip outliers
+#                 continue
+#
+#             t_val = y_true[j]
+#             p_val = y_pred[j]
+#
+#             if i == 1:  # ---------------- frequency buckets -----------------
+#                 # wide buckets
+#                 if (t_val <= 59.95 and p_val <= 59.95) \
+#                    or (59.95 < t_val <= 60.05 and 59.95 < p_val <= 60.05) \
+#                    or (t_val > 60.05 and p_val > 60.05):
+#                     correct_wide += 1
+#
+#                 # narrow buckets
+#                 if (t_val <= 59.964 and p_val <= 59.964) \
+#                    or (59.964 < t_val <= 60.036 and 59.964 < p_val <= 60.036) \
+#                    or (t_val > 60.036 and p_val > 60.036):
+#                     correct_narrow += 1
+#
+#             elif i == 0:  # --------------- ACE buckets -----------------------
+#                 # wide buckets
+#                 if (t_val <= 0 and p_val <= 0) or (t_val > 0 and p_val > 0):
+#                     correct_wide += 1
+#
+#                 # narrow buckets
+#                 if (t_val <= -200 and p_val <= -200) \
+#                    or (-200 < t_val <= 200 and -200 < p_val <= 200) \
+#                    or (t_val > 200 and p_val > 200):
+#                     correct_narrow += 1
+#
+#             total_count += 1
+#
+#         if total_count > 0:
+#             acc_w = 100 * correct_wide   / total_count
+#             acc_n = 100 * correct_narrow / total_count
+#         else:
+#             acc_w = acc_n = np.nan
+#
+#         label = "ACE" if i == 0 else "Frequency"
+#         print(f"{label} prediction type: {pred_type} "
+#               f"Interval I Accuracy: {acc_w:.2f}%   "
+#               f"Interval II Accuracy: {acc_n:.2f}%")
+#
+#     return mse, mae

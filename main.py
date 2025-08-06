@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 from model import Generator, Discriminator
 from data_loader import Custom_Dataset
 # from utils import calculate_gradient_penalty, metrics
-from utils_revised import calculate_gradient_penalty, metrics, add_linear_means
+from utils_revised import calculate_gradient_penalty, metrics
 import Linear_Predictor as lp
 import combined_prediction as comb_pred
 
@@ -234,32 +234,34 @@ def eval_epoch(
     # ------------------------------------------------------------
     # HYBRID STEP: add linear means back to every residual sample
     # ------------------------------------------------------------
-    if opt.dataset == "CAISO_RESIDUALS":        # only for the hybrid run
-        full_samples = add_linear_means(all_pred_all, opt.date, opt.seq_len)     # (M,1000,2)
-        all_pred_mean    = full_samples.mean(axis=1)                # (M,2)
-        all_pred_median  = np.median(full_samples, axis=1)          # (M,2)
-        all_pred_all     = full_samples                             # overwrite
-        all_true = comb_pred.load_caiso_truth(csv_path="data/CAISO_both.csv",
-                                    date=opt.date,
-                                    seq_len=opt.seq_len,
-                                    pred_step=opt.pred_step)
-    # ------------------------------------------------------------
+    # if opt.dataset == "CAISO_RESIDUALS":        # only for the hybrid run
+    #     full_samples = add_linear_means(all_pred_all, opt.date, opt.seq_len)     # (M,1000,2)
+    #     all_pred_mean    = full_samples.mean(axis=1)                # (M,2)
+    #     all_pred_median  = np.median(full_samples, axis=1)          # (M,2)
+    #     all_pred_all     = full_samples                             # overwrite
+    #     all_true = comb_pred.load_caiso_truth(csv_path="data/CAISO_both.csv",
+    #                                 date=opt.date,
+    #                                 seq_len=opt.seq_len,
+    #                                 pred_step=opt.pred_step)
+    # # ------------------------------------------------------------
 
     # ------------------------------------------------------------
     # HYBRID STEP: add linear means back to every residual sample
     # ------------------------------------------------------------
     if opt.dataset == "pricing_residuals":  # only for the hybrid run
-        full_samples = comb_pred.add_pricing_linear_means(all_pred_all, opt.seq_len, opt.pred_step, decoder_in_len, opt.filter_size, csv_path="2023-07-26-filtered-price-linear_linear_preds.csv")  # (M,1000,2)
+        linear_prediction_csv_name = "testing_" + str(opt.name_of_exported_training_data_for_WIAE) + "_predictions.csv"
+        full_samples = comb_pred.add_pricing_linear_means(all_pred_all, linear_prediction_csv_name)  # (M,1000,2)
         all_pred_mean = full_samples.mean(axis=1)  # (M,2)
         all_pred_median = np.median(full_samples, axis=1)  # (M,2)
         all_pred_all = full_samples  # overwrite
-        all_true = comb_pred.load_price_truth(all_pred_all, csv_path="data/NYISO_Jul_RTDA_Load.csv")
-        # comb_pred.export_csv(all_true, all_pred_median, "median_vs_true_data_seq_len_36.csv")
+        all_true = comb_pred.load_price_truth(all_pred_all, opt.data_path)
 
         all_pred_mean = all_pred_mean[1:, :]
         all_pred_median = all_pred_median[1:, :]
         all_pred_all = all_pred_all[1:, :, :]
         all_true = all_true[1:, :]
+        export_name = opt.combined_prediction_csv_name
+        comb_pred.export_csv(all_true, all_pred_median, export_name)
     # ------------------------------------------------------------
 
     (mse, mae, pred_mape, accuracy_mean, accuracy_median, accuracy_mape,percentiles_dict) = metrics(all_true, all_pred_mean, all_pred_median, all_pred_all, step)
@@ -453,22 +455,59 @@ def main(opt):
         list(recons_discriminator.parameters()) + list(inn_discriminator.parameters()),
         lr=opt.lrD,
     )
-    train_data = Custom_Dataset(
-        opt.seq_len, opt.data_path, opt.dataset, "train", opt.seq_len, date=opt.date
+
+    # Make linear predictions and export data as csv file for WIAE to train on
+    data_for_training_WIAE = Custom_Dataset(
+        input_size=opt.seq_len_linear,
+        data_path=opt.data_path,
+        dataset=opt.dataset_linear,
+        flag="train",
+        input_dim=opt.seq_len_linear,
+        filter_size=opt.filter_size,
+        train_start=opt.train_start_train_WIAE,
+        train_end=opt.train_end_train_WIAE,
+        test_start=opt.test_start_train_WIAE,
+        test_end=opt.test_end_train_WIAE,
     )
-    test_data = Custom_Dataset(
-        opt.seq_len, opt.data_path, opt.dataset, "test", opt.seq_len, opt.filter_size, date=opt.date
+
+    comb_pred.output_linear_data(data_for_training_WIAE.train_data, data_for_training_WIAE.test_data,
+                                 opt.seq_len_linear, opt.pred_step, "train", opt.name_of_exported_training_data_for_WIAE, opt.prediction_type)
+
+    data_for_testing_WIAE = Custom_Dataset(
+        input_size=opt.seq_len_linear,
+        data_path=opt.data_path,
+        dataset=opt.dataset_linear,
+        flag="test",
+        input_dim=opt.seq_len_linear,
+        filter_size=opt.filter_size,
+        train_start=opt.train_start_test_WIAE,
+        train_end=opt.train_end_test_WIAE,
+        test_start=opt.test_start_test_WIAE,
+        test_end=opt.test_end_test_WIAE,
     )
+
+    comb_pred.output_linear_data(data_for_testing_WIAE.train_data, data_for_testing_WIAE.test_data,
+                                 opt.seq_len_linear, opt.pred_step, "test", opt.name_of_exported_training_data_for_WIAE, opt.prediction_type)
 
     # mu_x, mu_y, K, sigma_cond = lp.linear_distribution_terms(train_data.train_data, opt.seq_len, opt.pred_step)
     # lp.generate_linear_forecast(test_data.test_data, opt.seq_len, opt.pred_step, mu_x, mu_y, K, sigma_cond)
     # lp.naive_prediction(test_data.test_data, opt.seq_len, opt.pred_step)
     # comb_pred.output_linear_data(train_data.train_data, test_data.test_data, opt.seq_len, opt.pred_step, "2023-07-11-filtered-price-linear")
 
+    data_path_for_training = "training_" + str(opt.name_of_exported_training_data_for_WIAE) + "_residuals.csv"
+    data_path_for_testing = "testing_" + str(opt.name_of_exported_training_data_for_WIAE) + "_residuals.csv"
+
+    train_data = Custom_Dataset(
+        opt.seq_len, data_path_for_training, opt.dataset, "train", opt.seq_len, date=opt.date
+    )
+    test_data = Custom_Dataset(
+        opt.seq_len, data_path_for_testing, opt.dataset, "test", opt.seq_len, opt.filter_size, date=opt.date
+    )
+
     # print("\n► TRAIN tensor")
     # print("  shape:", train_data.train_data.shape)
     # print("  first 5 rows:\n", train_data.train_data[:, :5])
-
+    #
     # print("\n► TEST tensor")
     # print("  shape:", test_data.test_data.shape)
     # print("  first 5 rows:\n", test_data.test_data[:, :5])

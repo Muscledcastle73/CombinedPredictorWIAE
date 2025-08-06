@@ -14,14 +14,27 @@ class Custom_Dataset(Dataset):
         flag: str,
         input_dim: int,
         filter_size=1,
+        *,
         date: str = None,
+        train_start: str = None,
+        train_end: str = None,
+        test_start: str = None,
+        test_end: str = None,
     ):
         self.input_size = input_size
-        self.train_data, self.test_data = eval("prepare_" + dataset)(data_path, date)
         self.flag = flag
         self.input_dim = input_dim
         self.filter_size = filter_size
         self.pred_step = input_dim - 2 * (self.filter_size - 1)
+
+        if train_start and test_start:  # explicit ranges
+            self.train_data, self.test_data = eval("prepare_" + dataset)(
+                data_path, train_start, train_end, test_start, test_end
+            )
+        else:  # old “per-day” path
+            self.train_data, self.test_data = eval("prepare_" + dataset)(
+                data_path, date
+            )
 
     def __len__(self):
         if self.flag == "train":
@@ -146,15 +159,15 @@ def prepare_NYISO_spread_2D(csv_path: str):
     return training_data.transpose(0, 1), testing_data.transpose(0, 1)
 
 
-def prepare_NYISO_RTDA_load(csv_path: str, date: str):
+def prepare_NYISO_RTDA_load(csv_path: str, train_start, train_end, test_start, test_end):
     # train_start = "2023-07-01 00:00:05"
     # train_end = "2023-07-25 23:00:00"
     # test_start = "2023-07-25 23:00:05"
     # test_end = "2023-07-31 22:00:00"
-    train_start = "2023-07-01 00:00:05"
-    train_end = "2023-07-11 00:00:00"
-    test_start = "2023-07-11 00:00:05"
-    test_end = "2023-07-26 00:00:00"
+    # train_start = "2023-07-01 00:00:05"
+    # train_end = "2023-07-11 00:00:00"
+    # test_start = "2023-07-11 00:00:05"
+    # test_end = "2023-07-26 00:00:00"
 
     # train_start = "2023-07-01 00:00:05"
     # train_end = "2023-07-26 00:00:00"
@@ -170,6 +183,31 @@ def prepare_NYISO_RTDA_load(csv_path: str, date: str):
         data_frame[test_start:test_end].astype(np.float32).values
     )
     return training_data.transpose(0, 1), testing_data.transpose(0, 1)
+
+# def prepare_NYISO_RTDA_load(csv_path: str, date: str):
+#     # train_start = "2023-07-01 00:00:05"
+#     # train_end = "2023-07-25 23:00:00"
+#     # test_start = "2023-07-25 23:00:05"
+#     # test_end = "2023-07-31 22:00:00"
+#     train_start = "2023-07-01 00:00:05"
+#     train_end = "2023-07-11 00:00:00"
+#     test_start = "2023-07-11 00:00:05"
+#     test_end = "2023-07-26 00:00:00"
+#
+#     # train_start = "2023-07-01 00:00:05"
+#     # train_end = "2023-07-26 00:00:00"
+#     # test_start = "2023-07-26 00:00:05"
+#     # test_end = "2023-07-31 22:00:00"
+#     data_frame = pd.read_csv(csv_path, index_col=0, parse_dates=True, decimal=",")
+#     data_frame.fillna(method="bfill", inplace=True)
+#     # data_frame.set_index("datetime_beginning_ept", inplace=True)
+#     training_data = torch.Tensor(
+#         data_frame[train_start:train_end].astype(np.float32).values
+#     )
+#     testing_data = torch.Tensor(
+#         data_frame[test_start:test_end].astype(np.float32).values
+#     )
+#     return training_data.transpose(0, 1), testing_data.transpose(0, 1)
 
 
 def prepare_NYISO_RTDA_load_2D(csv_path: str):
@@ -330,8 +368,8 @@ def prepare_CAISO_RESIDUALS(csv_dir: str, date: str):
 
 
 def prepare_pricing_residuals(csv_dir: str, date: str):
-    train_path = "2023-07-11-" + csv_dir + "_linear_resid.csv"
-    test_path = "2023-07-26-" + csv_dir + "_linear_resid.csv"
+    train_path = csv_dir
+    test_path = csv_dir
 
     train_df = pd.read_csv(train_path)
     test_df = pd.read_csv(test_path)
